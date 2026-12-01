@@ -18,9 +18,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from i18n import GAME_LANG_FILE, LANGS, default_lang, get_lang, set_lang, t  # noqa: E402
 from savefile import (CONTRACT_DATE_MAX, CONTRACT_DATE_MIN, KNOWN_SCHEMAS, POS_KEYS, POSITIONS,  # noqa: E402
                       YOUTH_HEIGHT_RANGE, ProPlayer, SaveError, SaveFile, YouthPlayer, date_to_day,
-                      day_to_date)
+                      day_to_date, BIRTH_DAY_RANGE)
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.2"
 APP_ID = "5129200"          # President FC 的 Steam appid
 
 # 打包成 exe 后，附带的数据文件在 sys._MEIPASS 里
@@ -584,6 +584,40 @@ class App(tk.Tk):
         g = self.game_date
         return g.year - b.year - ((g.month, g.day) < (b.month, b.day))
 
+    @staticmethod
+    def _years_before(d: dt.date, years: int) -> dt.date:
+        try:
+            return d.replace(year=d.year - years)
+        except ValueError:          # 2 月 29 日
+            return d.replace(year=d.year - years, day=28)
+
+    def _birth_bounds(self, kind):
+        """允许的出生日期范围（含两端）：游戏日期时 15–45 岁。目前只开放职业球员。"""
+        lo, hi = (day_to_date(x) for x in BIRTH_DAY_RANGE[kind])
+        g = self.game_date
+        lo = max(lo, self._years_before(g, 46) + dt.timedelta(days=1))
+        hi = min(hi, self._years_before(g, 15))
+        return lo, hi
+
+    def _birth_entry(self, card, p):
+        lo, hi = self._birth_bounds(p.kind)
+        self._entry(card, t("f.birth"), "birth", day_to_date(p.birth).isoformat(),
+                    t("h.birth", earliest=lo, latest=hi, age_lo=self._age(date_to_day(hi)),
+                      age_hi=self._age(date_to_day(lo))))
+
+    def _read_birth(self, p):
+        s = self.vars["birth"].get().strip()
+        try:
+            d = dt.date.fromisoformat(s)
+        except ValueError:
+            raise ValueError(t("v.birth_date"))
+        if date_to_day(d) == p.birth:   # 未改动：即使原值在范围外也不拦其他修改
+            return p.birth
+        lo, hi = self._birth_bounds(p.kind)
+        if not lo <= d <= hi:
+            raise ValueError(t("v.birth_range", earliest=lo, latest=hi))
+        return date_to_day(d)
+
     def _nat(self, idx):
         return self.tx.nation(self.save.nation_code(idx), self.save.nation_name(idx))
 
@@ -788,8 +822,17 @@ class App(tk.Tk):
         c = self._section(t("sec.ability"))
         self._spin(c, t("f.abi"), "abi", p.abi, 1, 100)
         self._spin(c, t("f.pot_pro"), "pot", p.pot, 1, 100, t("h.pot_pro"))
+        rep = self.save.scout_report(p)
+        if rep:
+            lo, hi, beyond = rep
+            self._note(c, t("n.scout_beyond", cap=lo) if beyond else
+                       t("n.scout", lo=max(lo, p.abi), hi=hi))
+            self._note(c, t("n.scout_sync", cap=self.save.scout_cap))
+        else:
+            self._note(c, t("n.scout_none"))
 
         c = self._section(t("sec.body"))
+        self._birth_entry(c, p)
         self._pos_combo(c, p.pos)
         if p.pos2:
             self._note(c, t("f.pos2", list=t("list.sep").join(self.tx.pos(x, long=True) for x in p.pos2)))
@@ -849,6 +892,8 @@ class App(tk.Tk):
                 raise ValueError(t("v.pick_pos"))
             ch = {"abi": self._int("abi", 1, 100, t("f.abi")),
                   "pot": self._int("pot", 1, 100, t("badge.pot")), "pos": pos}
+            if p.kind == "pro":
+                ch["birth"] = self._read_birth(p)
             warn = []
             if p.kind == "youth":
                 ch.update(t_true=self._int("t_true", 1, 15, t("f.t_true")),
@@ -907,6 +952,8 @@ class App(tk.Tk):
             old = getattr(p, k)
             if (list(old) if k == "traits" else old) != v:
                 changes[k] = v
+        if p.kind == "pro" and "pot" not in changes and self.save.scout_stale(p):
+            changes["pot"] = p.pot      # 潜力没改但球探报告对不上：顺便同步
         if not changes:
             self.status.config(text=t("status.no_change"))
             return
@@ -920,6 +967,8 @@ class App(tk.Tk):
             return
         self.edited_ids.add(f"{p.kind}:{p.off}")
         self._refresh_row(p)
+        if "birth" in changes:          # 刷新面板顶部的年龄
+            self._pro_panel(p)
         self.status.config(text=t("status.edited", name=p.name, n=len(changes)))
         self._update_save_btn()
         self._on_select(self.ytree if p.kind == "youth" else self.ptree)  # 刷新徽章

@@ -25,6 +25,17 @@ EPOCH = _dt.date(1970, 1, 1)
 CHUNK = 1 << 20
 YOUTH_HEIGHT_RANGE = (80, 220)
 CONTRACT_DAY_MIN, CONTRACT_DAY_MAX = 15000, 39999
+# 出生日（距 1970-01-01 的天数）的硬性上下限：保证改完后扫描仍能读出该记录
+# （扫描要求生日高字节 <= 0x60）。目前只开放职业球员。
+BIRTH_DAY_RANGE = {"pro": (0, 0x60FF)}
+
+# 球探报告表：游戏界面上职业球员的“潜力 a–b”来自这里，而不是球员记录里的潜力字段。
+# u32 行数，每行 29 字节：
+#   u32 球员ID | u32 报告日期 | u32 当时能力 ×2 | u32 潜力下限 | u32 潜力上限 | u8 超出上限 | u32 1
+# “超出上限”=1 时下限=上限=球探能看到的最高值（实测 65），游戏显示为看不清。
+SCOUT_ROW = 29
+SCOUT_WIDTH = 10            # 普通报告的区间宽度（实测全部为 10）
+SCOUT_CAP_DEFAULT = 65
 
 # PRES 后的 u16 schema 标识存档布局。紧随其后的 8 个字节会因生涯而异。
 KNOWN_SCHEMAS = {16573}
@@ -49,6 +60,12 @@ def date_to_day(d: _dt.date) -> int:
 CONTRACT_DATE_MIN = day_to_date(CONTRACT_DAY_MIN)
 CONTRACT_DATE_MAX = day_to_date(CONTRACT_DAY_MAX)
 
+
+_SCOUT_ROW_PAT = re.compile(
+    rb"(?s).{4}"                              # player id
+    rb"[\x00-\xff][\x3a-\x60]\x00\x00"       # report date
+    rb"(?:[\x00-\x64]\x00\x00\x00){4}"        # ability x2, pot low, pot high
+    rb"[\x00\x01]\x01\x00\x00\x00")
 
 _NAME_OK = re.compile(r"[^\x00-\x1f]+")
 
@@ -133,7 +150,7 @@ class ProPlayer:
     def name(self):
         return f"{self.first} {self.last}"
 
-    EDITABLE = ("abi", "pot", "pos", "h", "w", "wage", "contract", "traits")
+    EDITABLE = ("birth", "abi", "pot", "pos", "h", "w", "wage", "contract", "traits")
 
 
 @dataclass
@@ -215,6 +232,8 @@ class SaveFile:
         self.clubs: dict[int, Club] = {}
         self.nations: list[tuple[str, str]] = []
         self.my_club: int | None = None
+        self.scout: dict[int, int] = {}      # 球员ID -> 球探报告行的偏移
+        self.scout_cap = SCOUT_CAP_DEFAULT
         self.schema = struct.unpack_from("<H", self.data, 4)[0]
         self._scan()
         self.version_known = self.schema in KNOWN_SCHEMAS
@@ -377,6 +396,24 @@ class SaveFile:
             seen.add(off)
             self.youth.append(YouthPlayer(off=off, base=s, id=u32(off), first=fn, last=ln, **vals))
 
+        # 球探报告表：连续若干行，且行数正好等于前面的 u32 计数
+        pro_ids = {p.id for p in self.pros}
+        starts = [m.start() for m in _SCOUT_ROW_PAT.finditer(d)]
+        sset = set(starts)
+        for o in starts:
+            if o - SCOUT_ROW in sset:
+                continue
+            n = 0
+            while o + SCOUT_ROW * n in sset:
+                n += 1
+            rows = [o + SCOUT_ROW * k for k in range(n)]
+            if u32(o - 4) == n and all(u32(r) in pro_ids for r in rows):
+                self.scout = {u32(r): r for r in rows}
+                caps = [u32(r + 16) for r in rows if d[r + 24] == 1]
+                if caps:
+                    self.scout_cap = max(caps)
+                break
+
         # 我的俱乐部：按 meta 的队名匹配，否则取青训人数最多的俱乐部
         team = self.meta.get("team")
         if team:
@@ -415,6 +452,46 @@ class SaveFile:
         if bytes(d[p.off + 5:p.off + 5 + n]).decode("utf-8", "replace") != p.first:
             raise SaveError("err.identity", name=p.name)
 
+    @staticmethod
+    def _check_birth(kind: str, days: int):
+        lo, hi = BIRTH_DAY_RANGE[kind]
+        if not lo <= days <= hi:
+            raise SaveError("err.birth_range", earliest=day_to_date(lo), latest=day_to_date(hi))
+
+    def scout_report(self, p) -> tuple[int, int, bool] | None:
+        """(潜力下限, 上限, 是否超出球探上限)；没有报告时返回 None。"""
+        r = self.scout.get(p.id)
+        if r is None:
+            return None
+        lo, hi = struct.unpack_from("<II", self.data, r + 16)
+        return lo, hi, self.data[r + 24] == 1
+
+    def scout_stale(self, p) -> bool:
+        """球探报告与当前潜力不一致（例如旧版修改器改过潜力）。"""
+        rep = self.scout_report(p)
+        if not rep:
+            return False
+        lo, hi, beyond = rep
+        if p.pot > self.scout_cap:
+            return not beyond
+        return beyond or not lo <= p.pot <= hi
+
+    def _sync_scout(self, p, pot: int):
+        """改潜力时同步球探报告，让游戏显示的潜力区间跟着变。"""
+        r = self.scout.get(p.id)
+        if r is None:
+            return
+        if pot > self.scout_cap:
+            lo = hi = self.scout_cap
+            beyond = 1
+        else:
+            lo = max(0, min(pot - SCOUT_WIDTH // 2, self.scout_cap - SCOUT_WIDTH))
+            hi = lo + SCOUT_WIDTH
+            beyond = 0
+        self._put(r + 16, "<I", lo)
+        self._put(r + 20, "<I", hi)
+        self._put(r + 24, "<B", beyond)
+
     def _check_writable(self):
         if not self.version_known:
             raise SaveError("err.unknown_version", schema=self.schema)
@@ -442,11 +519,16 @@ class SaveFile:
             days = int(changes["contract"])
             if days != 0 and not CONTRACT_DAY_MIN <= days <= CONTRACT_DAY_MAX:
                 raise SaveError("err.contract_range", earliest=CONTRACT_DATE_MIN, latest=CONTRACT_DATE_MAX)
+        if "birth" in changes:
+            self._check_birth("pro", int(changes["birth"]))
         for k, v in changes.items():
-            if k == "abi":
+            if k == "birth":
+                self._put(p.base + 4, "<I", int(v))
+            elif k == "abi":
                 self._put(p.base + 21, "<I", int(v))
             elif k == "pot":
                 self._put(p.base + 25, "<I", int(v))
+                self._sync_scout(p, int(v))
             elif k == "h":
                 self._put(p.base + 13, "<I", int(v))
             elif k == "w":
