@@ -40,6 +40,15 @@ SCOUT_CAP_DEFAULT = 65
 # PRES 后的 u16 schema 标识存档布局。紧随其后的 8 个字节会因生涯而异。
 KNOWN_SCHEMAS = {16573}
 
+# 俱乐部记录：球场名 | u32 容量 | 昵称 | 6×u32 设施等级 | i64 资金（分）
+# 设施顺序与游戏的 FacilityKind 一致（已在游戏里核对球探为第 5 项）
+FACILITY_KEYS = ["training", "fitness", "academy", "medical", "scouting", "commercial"]
+FACILITY_LEVEL_RANGE = (1, 12)
+MONEY_CENTS_RANGE = (0, 100_000_000_000)        # 0 – 10 亿欧元
+# 主席：u32 经验 | 12 字节 | 名字 | 32 位主席ID | 32 位生涯ID
+XP_RANGE = (0, 10_000_000)
+_XP_BACK = 16
+
 POSITIONS = ["GK", "DC", "DR", "DL", "DMC", "DMR", "DML", "MC", "MR", "ML",
              "AMC", "AMR", "AML", "FC"]
 POS_KEYS = ["gk", "dc", "dr", "dl", "dmc", "dmr", "dml", "mc", "mr", "ml",
@@ -221,11 +230,16 @@ class SaveFile:
         if len(self.data) < 6 or self.data[:4] != b"PRES":
             raise SaveError("err.not_save")
         self.meta = {}
-        if os.path.exists(self.meta_path):
-            try:
-                self.meta = json.load(open(self.meta_path, encoding="utf-8"))
-            except Exception:
-                pass
+        self._meta_raw = None
+        try:
+            with open(self.meta_path, "rb") as f:
+                raw = f.read()
+            meta = json.loads(raw)
+            if isinstance(meta, dict):
+                self.meta = meta
+                self._meta_raw = raw
+        except (OSError, ValueError):
+            pass
         self.dirty: set[int] = set()
         self.youth: list[YouthPlayer] = []
         self.pros: list[ProPlayer] = []
@@ -234,6 +248,9 @@ class SaveFile:
         self.my_club: int | None = None
         self.scout: dict[int, int] = {}      # 球员ID -> 球探报告行的偏移
         self.scout_cap = SCOUT_CAP_DEFAULT
+        self.money_off: int | None = None    # 我的俱乐部资金（i64，分）
+        self.fac_off: int | None = None      # 6×u32 设施等级
+        self.xp_off: int | None = None       # 主席经验（u32）
         self.schema = struct.unpack_from("<H", self.data, 4)[0]
         self._scan()
         self.version_known = self.schema in KNOWN_SCHEMAS
@@ -425,6 +442,87 @@ class SaveFile:
             from collections import Counter
             self.my_club = Counter(y.club for y in self.youth).most_common(1)[0][0]
 
+        self._scan_club(d)
+        self._scan_president(d)
+
+    def _scan_club(self, d: bytes):
+        """用 meta 里的资金、昵称、球场容量三重定位我的俱乐部记录；不唯一就放弃。"""
+        m = self.meta
+        try:
+            money, nick, cap = int(m["moneyCents"]), str(m["nickname"]).encode(), int(m["stadiumCap"])
+            anchor = struct.pack("<IB", cap, len(nick)) + nick
+        except (KeyError, TypeError, ValueError, OverflowError, struct.error):
+            return
+        lo, hi = FACILITY_LEVEL_RANGE
+        found = []
+        i = d.find(anchor)
+        while i >= 0:
+            fac = i + len(anchor)
+            money_off = fac + 24
+            if (money_off + 8 <= len(d) and struct.unpack_from("<q", d, money_off)[0] == money
+                    and all(lo <= v <= hi for v in struct.unpack_from("<6I", d, fac))):
+                found.append(money_off)
+            i = d.find(anchor, i + 1)
+        if len(found) == 1:
+            self.money_off = found[0]
+            self.fac_off = found[0] - 24
+
+    def _scan_president(self, d: bytes):
+        m = self.meta
+        try:
+            name, career = str(m["president"]).encode(), str(m["careerId"]).encode()
+        except KeyError:
+            return
+        if not name or len(name) > 255 or not re.fullmatch(rb"[0-9a-f]{32}", career):
+            return
+        pat = re.compile(re.escape(bytes([len(name)]) + name) + rb"\x20[0-9a-f]{32}\x20" + re.escape(career))
+        hits = [x.start() for x in pat.finditer(d)]
+        if len(hits) == 1 and hits[0] >= _XP_BACK:
+            o = hits[0] - _XP_BACK
+            if XP_RANGE[0] <= struct.unpack_from("<I", d, o)[0] <= XP_RANGE[1]:
+                self.xp_off = o
+
+    # ---------------- 俱乐部 / 主席 ----------------
+    @property
+    def money(self) -> int | None:
+        return None if self.money_off is None else struct.unpack_from("<q", self.data, self.money_off)[0]
+
+    @property
+    def facilities(self) -> list[int] | None:
+        return None if self.fac_off is None else list(struct.unpack_from("<6I", self.data, self.fac_off))
+
+    @property
+    def xp(self) -> int | None:
+        return None if self.xp_off is None else struct.unpack_from("<I", self.data, self.xp_off)[0]
+
+    def set_club(self, money=None, facilities=None, xp=None):
+        self._check_writable()
+        if money is not None:
+            if self.money_off is None:
+                raise SaveError("err.club_missing")
+            lo, hi = MONEY_CENTS_RANGE
+            if not lo <= int(money) <= hi:
+                raise SaveError("err.money_range", lo=lo // 100, hi=hi // 100)
+        if facilities is not None:
+            if self.fac_off is None:
+                raise SaveError("err.club_missing")
+            lo, hi = FACILITY_LEVEL_RANGE
+            if len(facilities) != len(FACILITY_KEYS) or not all(lo <= int(v) <= hi for v in facilities):
+                raise SaveError("err.facility_range", lo=lo, hi=hi)
+        if xp is not None:
+            if self.xp_off is None:
+                raise SaveError("err.president_missing")
+            lo, hi = XP_RANGE
+            if not lo <= int(xp) <= hi:
+                raise SaveError("err.xp_range", lo=lo, hi=hi)
+        if money is not None:
+            self._put(self.money_off, "<q", int(money))
+        if facilities is not None:
+            for j, v in enumerate(facilities):
+                self._put(self.fac_off + 4 * j, "<I", int(v))
+        if xp is not None:
+            self._put(self.xp_off, "<I", int(xp))
+
     # ---------------- 查询 ----------------
     def club_name(self, idx: int) -> str:
         c = self.clubs.get(idx)
@@ -559,6 +657,15 @@ class SaveFile:
         if not self.modified:
             raise SaveError("err.no_changes")
         self._check_disk()
+        meta = None
+        meta_raw = None
+        if self.money_off is not None:
+            original_money = struct.unpack_from("<q", self._orig, self.money_off)[0]
+            money = self.money
+            if money != original_money:
+                self._check_meta(self.meta_path)
+                meta = dict(self.meta, moneyCents=money)
+                meta_raw = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
         parts = []
         for idx, m in enumerate(self._members):
@@ -587,24 +694,42 @@ class SaveFile:
             with open(backup, "rb") as f:
                 if f.read() != self._raw:
                     raise SaveError("err.changed_on_disk")
-            if os.path.exists(self.meta_path):
+            if meta_raw is not None:
+                meta_backup = shutil.copy2(self.meta_path, bdir)
+                self._check_meta(meta_backup)
+            elif os.path.exists(self.meta_path):
                 shutil.copy2(self.meta_path, bdir)
         except (OSError, SaveError):
             shutil.rmtree(bdir, ignore_errors=True)
             raise
 
         target_dir = os.path.dirname(os.path.abspath(self.path))
-        tmp = None
-        try:
-            with tempfile.NamedTemporaryFile(dir=target_dir, prefix=".presfc-", suffix=".editing",
-                                             delete=False) as f:
-                tmp = f.name
+        with tempfile.TemporaryDirectory(dir=target_dir, prefix=".presfc-", ignore_cleanup_errors=True) as tmp:
+            save_tmp = os.path.join(tmp, "save.editing")
+            with open(save_tmp, "wb") as f:
                 f.write(new)
+            if meta_raw is not None:
+                meta_tmp = os.path.join(tmp, "metadata.editing")
+                rollback = os.path.join(tmp, "rollback.editing")
+                with open(meta_tmp, "wb") as f:
+                    f.write(meta_raw)
+                shutil.copy2(backup, rollback)
+                self._check_meta(self.meta_path)
             self._check_disk()
-            os.replace(tmp, self.path)
-        finally:
-            if tmp is not None and os.path.exists(tmp):
-                os.unlink(tmp)
+            os.replace(save_tmp, self.path)
+            if meta_raw is not None:
+                try:
+                    self._check_meta(self.meta_path)
+                    os.replace(meta_tmp, self.meta_path)
+                except (OSError, SaveError) as error:
+                    try:
+                        self._check_disk(new)
+                        os.replace(rollback, self.path)
+                    except (OSError, SaveError) as rollback_error:
+                        raise SaveError("err.meta_rollback", backup=bdir) from rollback_error
+                    raise SaveError("err.meta_rolled_back", backup=bdir) from error
+                self.meta = meta
+                self._meta_raw = meta_raw
 
         self._raw = new
         self._members = members
@@ -612,7 +737,15 @@ class SaveFile:
         self.dirty.clear()
         return bdir
 
-    def _check_disk(self):
+    def _check_meta(self, path: str):
+        try:
+            with open(path, "rb") as f:
+                if f.read() != self._meta_raw:
+                    raise SaveError("err.meta_changed")
+        except FileNotFoundError as error:
+            raise SaveError("err.meta_changed") from error
+
+    def _check_disk(self, expected: bytes | None = None):
         with open(self.path, "rb") as f:
-            if f.read() != self._raw:
+            if f.read() != (self._raw if expected is None else expected):
                 raise SaveError("err.changed_on_disk")

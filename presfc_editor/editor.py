@@ -18,9 +18,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from i18n import GAME_LANG_FILE, LANGS, default_lang, get_lang, set_lang, t  # noqa: E402
 from savefile import (CONTRACT_DATE_MAX, CONTRACT_DATE_MIN, KNOWN_SCHEMAS, POS_KEYS, POSITIONS,  # noqa: E402
                       YOUTH_HEIGHT_RANGE, ProPlayer, SaveError, SaveFile, YouthPlayer, date_to_day,
-                      day_to_date, BIRTH_DAY_RANGE)
+                      day_to_date, BIRTH_DAY_RANGE, FACILITY_KEYS, FACILITY_LEVEL_RANGE,
+                      MONEY_CENTS_RANGE, XP_RANGE)
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 APP_ID = "5129200"          # President FC 的 Steam appid
 
 # 打包成 exe 后，附带的数据文件在 sys._MEIPASS 里
@@ -420,10 +421,12 @@ class App(tk.Tk):
         pw.add(left, weight=1)
         flt = ttk.Frame(left, style="Panel.TFrame", padding=(10, 8))
         flt.pack(fill="x")
+        # 先放右侧按钮：窗口窄时它保留位置，压缩的是搜索框
+        ttk.Button(flt, text=t("btn.club"), command=self._club_panel).pack(side="right")
         ttk.Checkbutton(flt, text=t("filter.mine"), variable=self.only_mine,
                         command=self._fill_tables).pack(side="left")
         ttk.Label(flt, text="   " + t("filter.search"), style="Muted.Panel.TLabel").pack(side="left")
-        e = ttk.Entry(flt, textvariable=self.search, width=26)
+        e = ttk.Entry(flt, textvariable=self.search, width=18)
         e.pack(side="left", padx=6)
         e.bind("<Return>", lambda _e: self._fill_tables())
         ttk.Button(flt, text=t("filter.apply"), command=self._fill_tables).pack(side="left")
@@ -861,6 +864,93 @@ class App(tk.Tk):
                     lambda _e, cc=cb, d=desc: d.config(text=self.tx.trait_desc(ids[cc.current()])))
             self.trait_boxes.append(cb)
         self._actions()
+
+    def _club_panel(self):
+        if not self.save:
+            messagebox.showinfo(t("btn.club"), t("panel.empty_hint"))
+            return
+        s = self.save
+        self.cur = None
+        for tv in (self.ytree, self.ptree):
+            tv.selection_remove(tv.selection())
+        self._clear_right()
+        m = s.meta
+        ttk.Label(self.right, text=m.get("team", "?"), style="Name.Panel.TLabel",
+                  font=F(17, "bold")).pack(anchor="w")
+        ttk.Label(self.right, style="Muted.Panel.TLabel", wraplength=440,
+                  text=t("club.meta", president=m.get("president", "?"), level=m.get("level", "?"),
+                         date=m.get("date", "?"))).pack(anchor="w", pady=(2, 12))
+
+        c = self._section(t("sec.money"))
+        if s.money is None:
+            self._note(c, t("club.missing"))
+        else:
+            self._entry(c, t("f.money"), "money", f"{s.money / 100:.2f}",
+                        t("h.money", max=f"{MONEY_CENTS_RANGE[1] // 100:,}"))
+            self._note(c, t("n.money"))
+
+        c = self._section(t("sec.facilities"))
+        if s.facilities is None:
+            self._note(c, t("club.missing"))
+        else:
+            for k, v in zip(FACILITY_KEYS, s.facilities):
+                self._spin(c, t("fac." + k), "fac_" + k, v, *FACILITY_LEVEL_RANGE)
+            self._note(c, t("n.facilities", lo=FACILITY_LEVEL_RANGE[0], hi=FACILITY_LEVEL_RANGE[1]))
+
+        c = self._section(t("sec.president"))
+        if s.xp is None:
+            self._note(c, t("president.missing"))
+        else:
+            self._spin(c, t("f.xp"), "xp", s.xp, *XP_RANGE)
+            self._note(c, t("n.xp"))
+
+        f = ttk.Frame(self.right, style="Panel.TFrame")
+        f.pack(fill="x", pady=(4, 6))
+        ok = s.writable and not (s.money is None and s.facilities is None and s.xp is None)
+        ttk.Button(f, text=t("btn.apply"), style="Accent.TButton", command=self._apply_club,
+                   state="normal" if ok else "disabled").pack(side="left")
+        ttk.Button(f, text=t("btn.revert"), command=self._club_panel).pack(side="left", padx=8)
+        ttk.Label(self.right, text=t("panel.apply_hint"), style="Muted.Panel.TLabel",
+                  wraplength=440).pack(anchor="w")
+
+    def _apply_club(self):
+        s = self.save
+        ch = {}
+        try:
+            if s.money is not None:
+                try:
+                    money = round(float(self.vars["money"].get().replace(",", "").strip()) * 100)
+                except (ValueError, OverflowError):
+                    raise ValueError(t("v.money_num"))
+                lo, hi = MONEY_CENTS_RANGE
+                if not lo <= money <= hi:
+                    raise ValueError(t("err.money_range", lo=f"{lo // 100:,}", hi=f"{hi // 100:,}"))
+                if money != s.money:
+                    ch["money"] = money
+            if s.facilities is not None:
+                fac = [self._int("fac_" + k, *FACILITY_LEVEL_RANGE, t("fac." + k)) for k in FACILITY_KEYS]
+                if fac != s.facilities:
+                    ch["facilities"] = fac
+            if s.xp is not None:
+                xp = self._int("xp", *XP_RANGE, t("f.xp"))
+                if xp != s.xp:
+                    ch["xp"] = xp
+        except ValueError as e:
+            messagebox.showerror(t("dlg.bad_input"), str(e))
+            return
+        if "xp" in ch and ch["xp"] < s.xp and not messagebox.askyesno(t("dlg.confirm"), t("w.xp_lower")):
+            return
+        if not ch:
+            self.status.config(text=t("status.no_change"))
+            return
+        try:
+            s.set_club(**ch)
+        except SaveError as e:
+            self._err("dlg.edit_failed", e)
+            return
+        self.status.config(text=t("status.edited", name=s.meta.get("team", "?"), n=len(ch)))
+        self._update_save_btn()
+        self._club_panel()
 
     def _actions(self):
         f = ttk.Frame(self.right, style="Panel.TFrame")

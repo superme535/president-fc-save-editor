@@ -13,8 +13,8 @@ GAME_LANG_FILE = {"zh": "zh-Hans.json", "en": "en.json"}
 STRINGS: dict[str, dict[str, str]] = {
     # ---- 窗口 / 顶部 ----
     "app.title": {"zh": "President FC 存档修改器", "en": "President FC Save Editor"},
-    "app.subtitle": {"zh": "修改职业球员与青训球员 · 写入前自动备份",
-                     "en": "Edit pro and academy players · automatic backup before every write"},
+    "app.subtitle": {"zh": "修改球员、俱乐部资金、设施与主席经验 · 写入前自动备份",
+                     "en": "Edit players, club money, facilities and president XP · automatic backup before every write"},
     "app.unsaved_suffix": {"zh": "  · 未保存", "en": "  · unsaved"},
     "top.language": {"zh": "语言", "en": "Language"},
     "top.save": {"zh": "存档", "en": "Save"},
@@ -191,6 +191,12 @@ STRINGS: dict[str, dict[str, str]] = {
     "err.no_changes": {"zh": "没有任何修改", "en": "There are no changes to write"},
     "err.changed_on_disk": {"zh": "存档在打开后已被改写，请重新打开再修改",
                             "en": "This save changed after you opened it. Reopen it and edit again"},
+    "err.meta_changed": {"zh": "存档配套的 .meta 文件已被改动或移除，请重新打开存档再修改。",
+                         "en": "The companion .meta file changed or was removed. Reopen the save and try again."},
+    "err.meta_rolled_back": {"zh": "无法更新 .meta，已恢复原存档。备份在 {backup}。",
+                             "en": "The .meta could not be updated. The original save was restored. Backup: {backup}."},
+    "err.meta_rollback": {"zh": "无法更新 .meta 或自动恢复存档。请关闭游戏，再从 {backup} 恢复原档及 .meta。",
+                          "en": "The .meta update and automatic restore failed. Close the game and restore the save and .meta from {backup}."},
     "err.verify": {"zh": "重新压缩后校验失败，已取消写入", "en": "Verification after recompression failed; nothing was written"},
     "err.unknown_version": {"zh": "这个存档的格式版本（{schema}）还没有经过验证，为保护存档只能查看，不能修改。",
                             "en": "Save schema {schema} has not been verified. "
@@ -219,6 +225,49 @@ STRINGS: dict[str, dict[str, str]] = {
     "gd.invalid": {"zh": "这个文件夹里没有 President_Data，不是游戏目录。",
                    "en": "That folder has no President_Data, so it is not the game folder."},
     "about.version": {"zh": "版本 {v}", "en": "v{v}"},
+
+    # ---- 俱乐部与主席 ----
+    "btn.club": {"zh": "俱乐部与主席…", "en": "Club & president…"},
+    "club.meta": {"zh": "主席 {president} · 存档记录 {level} 级 · 游戏日期 {date}",
+                  "en": "President {president} · level {level} when saved · game date {date}"},
+    "club.missing": {"zh": "没能在存档里唯一定位到你的俱乐部记录，这部分不能修改。",
+                     "en": "Your club's record could not be located reliably, so this part cannot be edited."},
+    "president.missing": {"zh": "没能在存档里唯一定位到主席记录，这部分不能修改。",
+                          "en": "The president's record could not be located reliably, so this part cannot be edited."},
+    "sec.money": {"zh": "资金", "en": "Money"},
+    "f.money": {"zh": "俱乐部资金（€）", "en": "Club money (€)"},
+    "h.money": {"zh": "0 – {max}", "en": "0 – {max}"},
+    "n.money": {"zh": "读档列表里显示的资金也会一起更新。",
+                "en": "The money shown in the game's load list is updated too."},
+    "sec.facilities": {"zh": "设施等级", "en": "Facility levels"},
+    "fac.training": {"zh": "训练", "en": "Training"},
+    "fac.fitness": {"zh": "体能", "en": "Fitness"},
+    "fac.academy": {"zh": "青训营", "en": "Academy"},
+    "fac.medical": {"zh": "医疗", "en": "Medical"},
+    "fac.scouting": {"zh": "球探", "en": "Scouting"},
+    "fac.commercial": {"zh": "商务", "en": "Commercial"},
+    "n.facilities": {"zh": "等级 {lo}–{hi}。正在施工的设施请等施工完成后再改，否则完工时游戏可能再升一级。"
+                           "设施等级越高，每周维护费越高。",
+                     "en": "Levels {lo}–{hi}. If a facility is being upgraded, wait until it finishes, "
+                           "or the game may add another level when it completes. Higher levels cost more "
+                           "weekly upkeep."},
+    "sec.president": {"zh": "主席经验与技能点", "en": "President XP & skill points"},
+    "f.xp": {"zh": "主席经验", "en": "President XP"},
+    "n.xp": {"zh": "游戏按经验计算主席等级，技能点 = 等级 − 1。加经验后进游戏升级，"
+                   "再在技能树里自己解锁技能。参考：8 级需要 3,889 经验。",
+             "en": "The game works out the president's level from XP, and skill points = level − 1. "
+                   "Add XP, then unlock skills yourself in the skill tree in game. "
+                   "For reference, level 8 needs 3,889 XP."},
+    "w.xp_lower": {"zh": "新的经验比当前低。已经解锁的技能不会被收回，可能出现技能点为负。确定吗？",
+                   "en": "The new XP is lower than the current XP. Skills you already unlocked are not "
+                         "removed, so skill points may go negative. Continue?"},
+    "v.money_num": {"zh": "资金必须是数字", "en": "Money must be a number"},
+    "err.club_missing": {"zh": "没有找到俱乐部记录", "en": "Club record not found"},
+    "err.president_missing": {"zh": "没有找到主席记录", "en": "President record not found"},
+    "err.money_range": {"zh": "资金必须在 {lo} 到 {hi} 欧元之间", "en": "Money must be between €{lo} and €{hi}"},
+    "err.facility_range": {"zh": "设施等级必须在 {lo} 到 {hi} 之间",
+                           "en": "Facility levels must be between {lo} and {hi}"},
+    "err.xp_range": {"zh": "经验必须在 {lo} 到 {hi} 之间", "en": "XP must be between {lo} and {hi}"},
 }
 
 _lang = "zh"
