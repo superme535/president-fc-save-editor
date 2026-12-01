@@ -1,0 +1,536 @@
+"""President FC 存档读写核心。
+
+存档格式（逆向所得，已在游戏中实测）：
+  .sav = 多段 gzip，每段解压后 1MB；每段头部带 'PS' 扩展字段：
+         u16 版本和末段标志(1 或 0x101) | u16 log2(块大小)=20 |
+         u32 段序号 | u32 本段压缩长度
+  解压后 = 'PRES' 开头的自定义二进制，整数小端，字符串为 1 字节长度前缀 UTF-8。
+
+本模块只做“定长字段原地修改”，不会改变任何记录的长度，
+修改后只重新压缩被改动的段，其余段按原字节保留。
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import os
+import re
+import shutil
+import struct
+import tempfile
+import zlib
+from dataclasses import dataclass
+
+EPOCH = _dt.date(1970, 1, 1)
+CHUNK = 1 << 20
+YOUTH_HEIGHT_RANGE = (80, 220)
+CONTRACT_DAY_MIN, CONTRACT_DAY_MAX = 15000, 39999
+
+# PRES 后的 u16 schema 标识存档布局。紧随其后的 8 个字节会因生涯而异。
+KNOWN_SCHEMAS = {16573}
+
+POSITIONS = ["GK", "DC", "DR", "DL", "DMC", "DMR", "DML", "MC", "MR", "ML",
+             "AMC", "AMR", "AML", "FC"]
+POS_KEYS = ["gk", "dc", "dr", "dl", "dmc", "dmr", "dml", "mc", "mr", "ml",
+            "amc", "amr", "aml", "fc"]
+
+# 由数据库与存档交叉比对得到的特点编号（0-202）→ 英文内部名，见 traits.json
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def day_to_date(n: int) -> _dt.date:
+    return EPOCH + _dt.timedelta(days=n)
+
+
+def date_to_day(d: _dt.date) -> int:
+    return (d - EPOCH).days
+
+
+CONTRACT_DATE_MIN = day_to_date(CONTRACT_DAY_MIN)
+CONTRACT_DATE_MAX = day_to_date(CONTRACT_DAY_MAX)
+
+
+_NAME_OK = re.compile(r"[^\x00-\x1f]+")
+
+
+# --------------------------------------------------------------------------- #
+# 记录
+# --------------------------------------------------------------------------- #
+@dataclass
+class YouthPlayer:
+    off: int            # 记录起点（ID 所在位置）
+    base: int           # 名字之后定长区起点
+    id: int
+    first: str
+    last: str
+    nat: int
+    birth: int
+    look: int
+    pos: int
+    club: int
+    pot: int
+    t_true: int
+    k_true: int
+    k_lo: int
+    k_hi: int
+    t_lo: int
+    t_hi: int
+    abi: int
+    h: int
+    w: int
+    adult_h: int
+    adult_w: int
+
+    kind = "youth"
+
+    @property
+    def name(self):
+        return f"{self.first} {self.last}"
+
+    # 字段名 -> (相对 base 的偏移, struct 格式)
+    FIELDS = {
+        "nat": (0, "<I"), "birth": (4, "<I"), "look": (8, "<B"), "pos": (9, "<B"),
+        "club": (10, "<I"), "pot": (14, "<I"),
+        "t_true": (18, "<I"), "k_true": (22, "<I"), "k_lo": (26, "<I"),
+        "k_hi": (30, "<I"), "t_lo": (34, "<I"), "t_hi": (38, "<I"),
+        "abi": (44, "<I"), "h": (48, "<I"), "w": (52, "<I"),
+        "adult_h": (56, "<I"), "adult_w": (60, "<I"),
+    }
+    EDITABLE = ("pot", "abi", "t_true", "t_lo", "t_hi", "k_true", "k_lo", "k_hi",
+                "pos", "h", "w", "adult_h", "adult_w")
+
+
+@dataclass
+class ProPlayer:
+    off: int
+    base: int
+    id: int
+    first: str
+    last: str
+    nat: int
+    birth: int
+    look: int
+    dbid: int
+    h: int
+    w: int
+    abi: int
+    pot: int
+    pos: int
+    pos2: list
+    traits: list
+    traits_off: int     # 特点字节列表的起点
+    fitness: int
+    sharpness: int
+    club: int
+    club_off: int
+    wage: int           # 欧分/周
+    contract: int       # 合同到期（天数）
+    contract_off: int
+
+    kind = "pro"
+
+    @property
+    def name(self):
+        return f"{self.first} {self.last}"
+
+    EDITABLE = ("abi", "pot", "pos", "h", "w", "wage", "contract", "traits")
+
+
+@dataclass
+class Club:
+    idx: int
+    name: str
+    short: str
+
+
+# --------------------------------------------------------------------------- #
+# 存档
+# --------------------------------------------------------------------------- #
+class SaveError(Exception):
+    """key 对应 i18n.STRINGS 里的 err.* 条目，params 为格式化参数。"""
+
+    def __init__(self, key: str, **params):
+        super().__init__(key)
+        self.key = key
+        self.params = params
+
+
+# 职业球员：名字后定长区  nat u32 | birth u32 | look u8 | dbid i32 | h,w,abi,pot u32 | pos u8 | n_pos2 u32
+_PRO_PAT = re.compile(
+    rb"(?s)[\x00-\xff]\x00\x00\x00"          # nat
+    rb"[\x00-\xff][\x00-\x60]\x00\x00"       # birth
+    rb"[\x00-\x09]"                          # look
+    rb".{4}"                                 # dbid
+    rb"[\x8c-\xd7]\x00\x00\x00"              # height
+    rb"[\x1e-\x82]\x00\x00\x00"              # weight
+    rb"[\x01-\x64]\x00\x00\x00"              # abi
+    rb"[\x01-\x64]\x00\x00\x00"              # pot
+    rb"[\x00-\x0d]"                          # pos
+    rb"[\x00-\x05]\x00\x00\x00"              # n_pos2
+)
+
+# 青训：nat u32 | birth u32 | look u8 | pos u8 | club u32 | pot u32 | 6×u32 | u16 | abi,h,w,ah,aw u32
+_YOUTH_PAT = re.compile(
+    rb"(?s)[\x00-\xff]\x00\x00\x00"          # nat
+    rb"[\x00-\xff][\x00-\x60]\x00\x00"       # birth
+    rb"[\x00-\x09]"                          # look
+    rb"[\x00-\x0d]"                          # pos
+    rb"[\x00-\xff][\x00-\xff]\x00\x00"       # club
+    rb"[\x01-\x64]\x00\x00\x00"              # pot
+    rb"(?:[\x00-\x0f]\x00\x00\x00){6}"       # grades
+    rb"\x00\x00"                             # u16
+    rb"[\x00-\x64]\x00\x00\x00"              # abi
+    rb"[%c-%c]\x00\x00\x00"                  # h
+    rb"[\x0a-\x82]\x00\x00\x00"              # w
+    rb"[\x8c-\xd7]\x00\x00\x00"              # adult h
+    rb"[\x1e-\x82]\x00\x00\x00"              # adult w
+    % YOUTH_HEIGHT_RANGE
+)
+
+_CLUB_PAT = re.compile(rb"([\x02-\x05])([A-Z0-9]{2,5})[\x00-\xff]\x00\x00\x00")
+_NATION_PAT = re.compile(
+    rb"([\x02-\x04])([a-z\-]{2,4})([\x03-\x30])([^\x00-\x1f]{3,48}?)"
+    rb"([\x03-\x08])(UEFA|AFC|CAF|OFC|CONMEBOL|CONCACAF)")
+
+
+class SaveFile:
+    def __init__(self, path: str):
+        self.path = path
+        self.meta_path = path + ".meta"
+        self._raw = open(path, "rb").read()
+        self._members = self._split(self._raw)
+        self.data = bytearray(b"".join(m["out"] for m in self._members))
+        self._orig = bytes(self.data)
+        if len(self.data) < 6 or self.data[:4] != b"PRES":
+            raise SaveError("err.not_save")
+        self.meta = {}
+        if os.path.exists(self.meta_path):
+            try:
+                self.meta = json.load(open(self.meta_path, encoding="utf-8"))
+            except Exception:
+                pass
+        self.dirty: set[int] = set()
+        self.youth: list[YouthPlayer] = []
+        self.pros: list[ProPlayer] = []
+        self.clubs: dict[int, Club] = {}
+        self.nations: list[tuple[str, str]] = []
+        self.my_club: int | None = None
+        self.schema = struct.unpack_from("<H", self.data, 4)[0]
+        self._scan()
+        self.version_known = self.schema in KNOWN_SCHEMAS
+        # 结构抽查：版本号相同但解析结果明显异常，也按未知处理
+        self.structure_ok = (self._known_container() and len(self.pros) >= 1000
+                             and len(self.youth) >= 10 and self.my_club is not None
+                             and len(self.nations) >= 50)
+
+    @property
+    def writable(self) -> bool:
+        return self.version_known and self.structure_ok
+
+    # ---------------- gzip 分段 ----------------
+    @staticmethod
+    def _split(raw: bytes):
+        members, pos = [], 0
+        while pos < len(raw):
+            if raw[pos:pos + 2] != b"\x1f\x8b":
+                raise SaveError("err.gzip_header", pos=pos)
+            flg = raw[pos + 3]
+            if not flg & 4:
+                raise SaveError("err.no_ps")
+            xlen = struct.unpack_from("<H", raw, pos + 10)[0]
+            p = pos + 12 + xlen
+            hdr = raw[pos:p]
+            if hdr[12:14] != b"PS":
+                raise SaveError("err.no_ps")
+            do = zlib.decompressobj(-15)
+            out = do.decompress(raw[p:])
+            used = len(raw) - p - len(do.unused_data)
+            crc, isize = struct.unpack_from("<II", raw, p + used)
+            if zlib.crc32(out) != crc or len(out) != isize:
+                raise SaveError("err.crc", n=len(members))
+            members.append(dict(start=pos, end=p + used + 8, hdr=hdr, out=out))
+            pos = p + used + 8
+        return members
+
+    def _known_container(self) -> bool:
+        for idx, member in enumerate(self._members):
+            hdr = member["hdr"]
+            last = idx == len(self._members) - 1
+            size = len(member["out"])
+            if len(hdr) != 28 or hdr[:4] != b"\x1f\x8b\x08\x04":
+                return False
+            if not 0 < size <= CHUNK or (not last and size != CHUNK):
+                return False
+            compressed_size = member["end"] - member["start"] - len(hdr) - 8
+            expected = (b"PS", 12, 0x101 if last else 1, 20, idx, compressed_size)
+            if struct.unpack_from("<2sHHHII", hdr, 12) != expected:
+                return False
+        return True
+
+    # ---------------- 解析 ----------------
+    def _names_before(self, s: int):
+        d = self.data
+        for l2 in range(1, 48):
+            if s - 1 - l2 < 0 or d[s - 1 - l2] != l2:
+                continue
+            try:
+                ln = bytes(d[s - l2:s]).decode()
+            except UnicodeDecodeError:
+                continue
+            if not _NAME_OK.fullmatch(ln):
+                continue
+            e = s - 1 - l2
+            for l1 in range(1, 48):
+                if e - 1 - l1 < 4 or d[e - 1 - l1] != l1:
+                    continue
+                try:
+                    fn = bytes(d[e - l1:e]).decode()
+                except UnicodeDecodeError:
+                    continue
+                if _NAME_OK.fullmatch(fn):
+                    return e - 1 - l1 - 4, fn, ln
+        return None
+
+    def _scan(self):
+        d = bytes(self.data)
+        u32 = lambda o: struct.unpack_from("<I", d, o)[0]
+
+        # 国家（存档开头的国家表，顺序即编号）
+        for m in _NATION_PAT.finditer(d, 0, min(len(d), 4_000_000)):
+            if (m.group(1)[0] == len(m.group(2)) and m.group(3)[0] == len(m.group(4))
+                    and m.group(5)[0] == len(m.group(6))):
+                self.nations.append((m.group(2).decode(), m.group(4).decode("utf-8", "replace")))
+
+        # 俱乐部：u32 编号 | 名称 | 简称
+        for m in _CLUB_PAT.finditer(d):
+            if m.group(1)[0] != len(m.group(2)):
+                continue
+            s = m.start()
+            for L in range(2, 64):
+                if s - 1 - L < 4 or d[s - 1 - L] != L:
+                    continue
+                try:
+                    nm = d[s - L:s].decode()
+                except UnicodeDecodeError:
+                    continue
+                if not _NAME_OK.fullmatch(nm):
+                    continue
+                idx = u32(s - 1 - L - 4)
+                if idx < 10000 and idx not in self.clubs:
+                    self.clubs[idx] = Club(idx, nm, m.group(2).decode())
+                break
+
+        # 职业球员
+        seen = set()
+        for m in _PRO_PAT.finditer(d):
+            s = m.start()
+            r = self._names_before(s)
+            if not r:
+                continue
+            off, fn, ln = r
+            try:
+                i = s
+                nat, birth = struct.unpack_from("<II", d, i); i += 8
+                look = d[i]; i += 1
+                dbid, h, w, abi, pot = struct.unpack_from("<iIIII", d, i); i += 20
+                pos = d[i]; i += 1
+                n2 = u32(i); i += 4
+                pos2 = list(d[i:i + n2]); i += n2
+                nt = u32(i)
+                if nt > 12:
+                    continue
+                i += 4
+                tr_off = i
+                traits = list(d[i:i + nt]); i += nt
+                fit, sharp = struct.unpack_from("<II", d, i); i += 20
+                i += 1
+                club_off = i
+                club, wage = struct.unpack_from("<II", d, i); i += 8
+                i += 4 + 1
+                con_off = i
+                con = u32(i)
+            except struct.error:
+                continue
+            if off in seen or not 0 <= birth < 25000:
+                continue
+            if con != 0 and not CONTRACT_DAY_MIN <= con <= CONTRACT_DAY_MAX:
+                continue
+            if any(p > 13 for p in pos2) or any(t > 250 for t in traits):
+                continue
+            seen.add(off)
+            self.pros.append(ProPlayer(off, s, u32(off), fn, ln, nat, birth, look, dbid,
+                                       h, w, abi, pot, pos, pos2, traits, tr_off, fit,
+                                       sharp, club, club_off, wage, con, con_off))
+
+        # 青训
+        for m in _YOUTH_PAT.finditer(d):
+            s = m.start()
+            r = self._names_before(s)
+            if not r:
+                continue
+            off, fn, ln = r
+            if off in seen:
+                continue
+            vals = {k: struct.unpack_from(f, d, s + o)[0] for k, (o, f) in YouthPlayer.FIELDS.items()}
+            if not (10000 <= vals["birth"] < 25000):
+                continue
+            seen.add(off)
+            self.youth.append(YouthPlayer(off=off, base=s, id=u32(off), first=fn, last=ln, **vals))
+
+        # 我的俱乐部：按 meta 的队名匹配，否则取青训人数最多的俱乐部
+        team = self.meta.get("team")
+        if team:
+            for c in self.clubs.values():
+                if c.name == team:
+                    self.my_club = c.idx
+                    break
+        if self.my_club is None and self.youth:
+            from collections import Counter
+            self.my_club = Counter(y.club for y in self.youth).most_common(1)[0][0]
+
+    # ---------------- 查询 ----------------
+    def club_name(self, idx: int) -> str:
+        c = self.clubs.get(idx)
+        return c.name if c else f"#{idx}"
+
+    def nation_code(self, idx: int) -> str:
+        return self.nations[idx][0] if 0 <= idx < len(self.nations) else ""
+
+    def nation_name(self, idx: int) -> str:
+        return self.nations[idx][1] if 0 <= idx < len(self.nations) else f"#{idx}"
+
+    # ---------------- 写入 ----------------
+    def _put(self, off: int, fmt: str, value: int):
+        size = struct.calcsize(fmt)
+        struct.pack_into(fmt, self.data, off, value)
+        for c in range(off // CHUNK, (off + size - 1) // CHUNK + 1):
+            self.dirty.add(c)
+
+    def _check_identity(self, p):
+        """写入前确认记录仍在原位（ID 与名字一致）。"""
+        d = self.data
+        if struct.unpack_from("<I", d, p.off)[0] != p.id:
+            raise SaveError("err.identity", name=p.name)
+        n = d[p.off + 4]
+        if bytes(d[p.off + 5:p.off + 5 + n]).decode("utf-8", "replace") != p.first:
+            raise SaveError("err.identity", name=p.name)
+
+    def _check_writable(self):
+        if not self.version_known:
+            raise SaveError("err.unknown_version", schema=self.schema)
+        if not self.structure_ok:
+            raise SaveError("ro.banner_struct")
+
+    def set_youth(self, p: YouthPlayer, **changes):
+        self._check_writable()
+        self._check_identity(p)
+        lo, hi = YOUTH_HEIGHT_RANGE
+        if "h" in changes and not lo <= int(changes["h"]) <= hi:
+            raise SaveError("err.youth_height", lo=lo, hi=hi)
+        for k, v in changes.items():
+            if k not in YouthPlayer.EDITABLE:
+                raise SaveError("err.field", field=k)
+            o, f = YouthPlayer.FIELDS[k]
+            v = int(v)
+            self._put(p.base + o, f, v)
+            setattr(p, k, v)
+
+    def set_pro(self, p: ProPlayer, **changes):
+        self._check_writable()
+        self._check_identity(p)
+        if "contract" in changes:
+            days = int(changes["contract"])
+            if days != 0 and not CONTRACT_DAY_MIN <= days <= CONTRACT_DAY_MAX:
+                raise SaveError("err.contract_range", earliest=CONTRACT_DATE_MIN, latest=CONTRACT_DATE_MAX)
+        for k, v in changes.items():
+            if k == "abi":
+                self._put(p.base + 21, "<I", int(v))
+            elif k == "pot":
+                self._put(p.base + 25, "<I", int(v))
+            elif k == "h":
+                self._put(p.base + 13, "<I", int(v))
+            elif k == "w":
+                self._put(p.base + 17, "<I", int(v))
+            elif k == "pos":
+                self._put(p.base + 29, "<B", int(v))
+            elif k == "wage":
+                self._put(p.club_off + 4, "<I", int(v))
+            elif k == "contract":
+                self._put(p.contract_off, "<I", int(v))
+            elif k == "traits":
+                v = [int(x) for x in v]
+                if len(v) != len(p.traits):
+                    raise SaveError("err.trait_count")
+                for j, t in enumerate(v):
+                    self._put(p.traits_off + j, "<B", t)
+            else:
+                raise SaveError("err.field", field=k)
+            setattr(p, k, list(v) if k == "traits" else int(v))
+
+    @property
+    def modified(self) -> bool:
+        return bytes(self.data) != self._orig
+
+    def save(self, backup_root: str) -> str:
+        """备份原档后写回。返回备份目录。"""
+        self._check_writable()
+        if not self.modified:
+            raise SaveError("err.no_changes")
+        self._check_disk()
+
+        parts = []
+        for idx, m in enumerate(self._members):
+            chunk = bytes(self.data[idx * CHUNK: idx * CHUNK + len(m["out"])])
+            if chunk == m["out"]:
+                parts.append(self._raw[m["start"]:m["end"]])
+                continue
+            c = zlib.compressobj(6, zlib.DEFLATED, -15)
+            comp = c.compress(chunk) + c.flush()
+            h = bytearray(m["hdr"])
+            struct.pack_into("<I", h, 24, len(comp))
+            parts.append(bytes(h) + comp + struct.pack("<II", zlib.crc32(chunk), len(chunk)))
+        new = b"".join(parts)
+
+        # 写前完整校验
+        members = self._split(new)
+        check = b"".join(x["out"] for x in members)
+        if check != self.data:
+            raise SaveError("err.verify")
+
+        stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        os.makedirs(backup_root, exist_ok=True)
+        bdir = tempfile.mkdtemp(prefix=stamp + "_", dir=backup_root)
+        try:
+            backup = shutil.copy2(self.path, bdir)
+            with open(backup, "rb") as f:
+                if f.read() != self._raw:
+                    raise SaveError("err.changed_on_disk")
+            if os.path.exists(self.meta_path):
+                shutil.copy2(self.meta_path, bdir)
+        except (OSError, SaveError):
+            shutil.rmtree(bdir, ignore_errors=True)
+            raise
+
+        target_dir = os.path.dirname(os.path.abspath(self.path))
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=target_dir, prefix=".presfc-", suffix=".editing",
+                                             delete=False) as f:
+                tmp = f.name
+                f.write(new)
+            self._check_disk()
+            os.replace(tmp, self.path)
+        finally:
+            if tmp is not None and os.path.exists(tmp):
+                os.unlink(tmp)
+
+        self._raw = new
+        self._members = members
+        self._orig = check
+        self.dirty.clear()
+        return bdir
+
+    def _check_disk(self):
+        with open(self.path, "rb") as f:
+            if f.read() != self._raw:
+                raise SaveError("err.changed_on_disk")

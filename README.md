@@ -1,0 +1,43 @@
+# President FC Save Editor
+
+Unofficial Windows editor for existing President FC career saves. It edits academy and professional players, including ability, potential, main position, height and weight. Academy talent grades, professional wages and contract dates, and replacement of existing professional traits are also supported. The interface is available in English and Simplified Chinese.
+
+## Run from source
+
+Install Python 3.13 for Windows with Tcl/Tk support. From the repository root, run:
+
+```powershell
+py -3.13 presfc_editor/editor.py
+```
+
+Use the save picker or **Browse** to open a `.sav`. Select a player, edit the fields, click **Apply changes**, then **Write to save**. If a career is open in the game, return to the main menu before editing, then reload the saved career.
+
+## Compatibility and backups
+
+- Writing is supported for save schema `16573` when the compression layout and parsed records pass validation. A readable save with an unverified schema or layout opens read-only.
+- Academy current height accepts 80–220 cm. Professional contract end dates accept 2011-01-26 through 2079-07-07. A blank contract field leaves the original value unchanged.
+- Each write stores the original `.sav` and its `.sav.meta` companion, when present, in a timestamped folder under `%LOCALAPPDATA%\PresidentFC-SaveEditor\backups`. To restore, close the game and copy both files from the same backup back to the original save directory.
+- The editor reads localized trait names and descriptions from the player's game installation. The included `traits.json` maps numeric trait IDs to the keys used for that lookup.
+
+## Build a Windows executable
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install "PyInstaller>=6,<7"
+.\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm PresidentFC-SaveEditor.spec
+```
+
+Run `dist/PresidentFC-SaveEditor/PresidentFC-SaveEditor.exe` with its adjacent `_internal` folder.
+
+## 中文说明
+
+这是用于 Windows 的非官方 President FC 生涯存档修改器，支持简体中文与英文。可修改青训和职业球员的能力、潜力、主位置、身高体重，以及青训天赋、职业球员周薪和合同到期日。职业球员已有特点可以替换。
+
+安装包含 Tcl/Tk 的 Python 3.13，在仓库根目录运行 `py -3.13 presfc_editor/editor.py`。打开 `.sav`，选中球员，依次点击「应用修改」和「保存到存档」。如果游戏正在运行，请先回到主菜单，写入后重新读档。
+
+- 当前支持写入通过压缩段和记录校验的 schema `16573` 存档。可读取的未验证格式以只读方式打开。
+- 青训当前身高支持 80–220 厘米。职业合同日期支持 2011-01-26 至 2079-07-07，留空会保留原值。
+- 每次写入前会在 `%LOCALAPPDATA%\PresidentFC-SaveEditor\backups` 下生成一份备份。恢复时先关闭游戏，再把同一备份里的 `.sav` 和配套的 `.sav.meta` 放回原目录。
+- 特点名称与描述从玩家本机的游戏文件读取。Windows 打包命令见上方。
+
+The project is distributed under the [MIT License](LICENSE) and is unaffiliated with Komochigame.

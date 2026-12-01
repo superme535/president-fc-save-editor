@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+workshop/
+backups/
+*.sav
+*.sav.meta
+*.editing
+*.exe
+*.zip
+config.json
