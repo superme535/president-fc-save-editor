@@ -18,6 +18,8 @@ Use the save picker or **Browse** to open a `.sav`. Select a player, edit the fi
 
 With a save open, select **Club & president…** to edit up to €1 billion of club money, six facility levels (1–12), or president XP (0–10,000,000). The availability of each group depends on a unique match in the save. When club money changes, the editor also updates the amount in the companion `.sav.meta` for the game's load list.
 
+The same panel can edit stadium capacity, the remaining time for a recognized construction project, a stadium expansion target, and the current head coach's ability, potential and existing trait slots. Stadium capacity is also synchronized with `.sav.meta`. The **Trait guide** searches coach and player traits using descriptions from the installed game language files.
+
 ## Compatibility and backups
 
 - Writing is supported for save schema `16573` when the compression layout and parsed records pass validation. A readable save with an unverified schema or layout opens read-only.
@@ -45,6 +47,8 @@ Run `dist/PresidentFC-SaveEditor/PresidentFC-SaveEditor.exe` with its adjacent `
 安装包含 Tcl/Tk 的 Python 3.13，在仓库根目录运行 `py -3.13 presfc_editor/editor.py`。打开 `.sav`，选中球员，依次点击「应用修改」和「保存到存档」。如果游戏正在运行，请先回到主菜单，写入后重新读档。
 
 打开存档后，点「俱乐部与主席…」可编辑俱乐部资金（最高 10 亿欧元）、六项设施等级（Lv1–Lv12）与主席经验（0–10,000,000）。只有能在存档中唯一定位的项目才开放编辑。修改资金时，读档列表显示的金额也会随配套 `.sav.meta` 更新。
+
+同一面板也可编辑球场容量、已识别施工项目的剩余时间、球场扩建目标，以及现任主教练的能力、潜力和已有特质槽位。球场容量也会同步到 `.sav.meta`。「特质指南」可查阅球员和教练特质，说明来自本机游戏语言文件。
 
 - 当前支持写入通过压缩段和记录校验的 schema `16573` 存档。可读取的未验证格式以只读方式打开。
 - 修改职业球员出生日期时，年龄须保持在游戏当日的 15–45 岁，且日期须在存档支持范围内。修改潜力时会同步已有的球探报告。

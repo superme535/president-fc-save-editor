@@ -45,6 +45,27 @@ KNOWN_SCHEMAS = {16573}
 FACILITY_KEYS = ["training", "fitness", "academy", "medical", "scouting", "commercial"]
 FACILITY_LEVEL_RANGE = (1, 12)
 MONEY_CENTS_RANGE = (0, 100_000_000_000)        # 0 – 10 亿欧元
+# 球场容量：全部俱乐部都是 100 的倍数，最大 105,000
+STADIUM_CAP_RANGE = (500, 105_000)
+STADIUM_CAP_STEP = 100
+# 施工项目（ActiveConstruction）在资金后固定 100 字节处：
+#   u8 有无项目 | [u8 是否设施 | (u8 设施序号) | u32 目标值 | u32 完工日 | i64 花费]
+#   目标值：设施是目标等级，球场扩建是目标容量
+_CONS_OFF = 100
+CONSTRUCTION_MAX_DAYS = 3650
+# 主教练（Manager）：u32 ID | 名 | 姓 | u32 国籍 | u32 生日 | u8 肤色 | i32 头像 | u32 能力 | u32 ? |
+#   u32 潜力 | u8 赛季末退休 | u32 特质数 | 特质×u8 | u8 有俱乐部 | u32 俱乐部 | ...
+# 特质顺序即游戏 ManagerTrait 枚举（已在游戏里核对 11 = 忠仆 LoyalServant）
+MANAGER_TRAITS = [
+    "YouthBeliever", "VeteranLover", "Tactician", "Motivator", "ColdFish", "DefensiveMind",
+    "AttackingMind", "CupSpecialist", "LeagueGrinder", "RotationMaster", "FixedXi", "LoyalServant",
+    "MercenaryBoss", "MediaFriendly", "YouthAcademyAlly", "Stubborn", "DerbyDevil", "DerbyFreezer",
+    "FortressBuilder", "RoadTactician", "GiantKiller", "BigGameFreezer", "FormationPurist", "Tinkerman",
+    "FitnessFirst", "Flogger", "PenaltyProfessor", "KeeperGuru", "ManManager", "IronSergeant",
+    "WonderkidWhisperer", "VeteranRestorer", "CrisisSurgeon", "DoomSpiral", "LightningRod", "FanBaiter",
+    "LuckyOmen", "Entertainer", "ParkTheBus", "Economist",
+]
+MANAGER_ABI_RANGE = (1, 100)
 # 主席：u32 经验 | 12 字节 | 名字 | 32 位主席ID | 32 位生涯ID
 XP_RANGE = (0, 10_000_000)
 _XP_BACK = 16
@@ -251,6 +272,11 @@ class SaveFile:
         self.money_off: int | None = None    # 我的俱乐部资金（i64，分）
         self.fac_off: int | None = None      # 6×u32 设施等级
         self.xp_off: int | None = None       # 主席经验（u32）
+        self.cap_off: int | None = None      # 球场容量（u32）
+        self.cons_known = False              # 施工记录是否解析成功（无项目也算成功）
+        self.cons_off: int | None = None     # 施工项目：目标值的偏移（其后为完工日、花费）
+        self.cons_kind: int | None = None    # 设施序号；None 表示球场扩建
+        self.mgr: dict | None = None         # 主教练：id、名字、各字段偏移
         self.schema = struct.unpack_from("<H", self.data, 4)[0]
         self._scan()
         self.version_known = self.schema in KNOWN_SCHEMAS
@@ -444,6 +470,77 @@ class SaveFile:
 
         self._scan_club(d)
         self._scan_president(d)
+        self._scan_manager(d)
+
+    def _scan_manager(self, d: bytes):
+        """找我的俱乐部的主教练：记录里的俱乐部字段指向我的俱乐部，且 ID 出现在俱乐部记录里。"""
+        if self.my_club is None or self.money_off is None:
+            return
+        tail = d[self.money_off:self.money_off + 600]
+        pat = re.compile(rb"[\x00\x01]([\x01-\x06])\x00\x00\x00([\x00-\x27]{1,6}?)\x01"
+                         + re.escape(struct.pack("<I", self.my_club)))
+        found = []
+        for m in pat.finditer(d):
+            n = m.group(1)[0]
+            if len(m.group(2)) != n:
+                continue
+            r = m.start()                      # “赛季末退休”字节
+            if r < 64:
+                continue
+            abi, pot = struct.unpack_from("<I", d, r - 12)[0], struct.unpack_from("<I", d, r - 4)[0]
+            if not (1 <= abi <= pot <= 100):
+                continue
+            nm = self._names_before(r - 25)
+            if not nm:
+                continue
+            off, first, last = nm
+            mid = struct.unpack_from("<I", d, off)[0]
+            if b"\x01" + struct.pack("<I", mid) not in tail:
+                continue
+            found.append(dict(id=mid, off=off, first=first, last=last, abi_off=r - 12, pot_off=r - 4,
+                              traits_off=m.start(2), n_traits=n))
+        if len(found) == 1:
+            self.mgr = found[0]
+
+    @property
+    def manager(self) -> dict | None:
+        """主教练：name、abi、pot、traits（特质序号列表）。"""
+        g = self.mgr
+        if g is None:
+            return None
+        return {"name": f"{g['first']} {g['last']}", "id": g["id"],
+                "abi": struct.unpack_from("<I", self.data, g["abi_off"])[0],
+                "pot": struct.unpack_from("<I", self.data, g["pot_off"])[0],
+                "traits": list(self.data[g["traits_off"]:g["traits_off"] + g["n_traits"]])}
+
+    def set_manager(self, abi=None, pot=None, traits=None):
+        self._check_writable()
+        g = self.mgr
+        if g is None:
+            raise SaveError("err.manager_missing")
+        if struct.unpack_from("<I", self.data, g["off"])[0] != g["id"]:
+            raise SaveError("err.identity", name=f"{g['first']} {g['last']}")
+        cur = self.manager
+        a = cur["abi"] if abi is None else int(abi)
+        p = cur["pot"] if pot is None else int(pot)
+        lo, hi = MANAGER_ABI_RANGE
+        if not (lo <= a <= hi and lo <= p <= hi):
+            raise SaveError("err.mgr_range", lo=lo, hi=hi)
+        if a > p:                       # 游戏里所有主教练都满足 能力 ≤ 潜力
+            raise SaveError("v.mgr_abi_gt_pot")
+        if traits is not None:
+            traits = [int(x) for x in traits]
+            if len(traits) != g["n_traits"]:
+                raise SaveError("err.trait_count")
+            if not all(0 <= x < len(MANAGER_TRAITS) for x in traits):
+                raise SaveError("err.field", field="traits")
+        if abi is not None:
+            self._put(g["abi_off"], "<I", a)
+        if pot is not None:
+            self._put(g["pot_off"], "<I", p)
+        if traits is not None:
+            for j, x in enumerate(traits):
+                self._put(g["traits_off"] + j, "<B", x)
 
     def _scan_club(self, d: bytes):
         """用 meta 里的资金、昵称、球场容量三重定位我的俱乐部记录；不唯一就放弃。"""
@@ -466,6 +563,46 @@ class SaveFile:
         if len(found) == 1:
             self.money_off = found[0]
             self.fac_off = found[0] - 24
+            self.cap_off = self.fac_off - len(anchor)
+            self._scan_construction(d)
+
+    def game_day(self) -> int | None:
+        try:
+            return date_to_day(_dt.date.fromisoformat(str(self.meta.get("date", ""))))
+        except ValueError:
+            return None
+
+    def _scan_construction(self, d: bytes):
+        """解析我的俱乐部的施工项目；任何一项对不上就当作不可编辑。"""
+        o = self.money_off + _CONS_OFF
+        today = self.game_day()
+        if today is None or o + 2 > len(d):
+            return
+        if d[o] == 0:
+            self.cons_known = True
+            return
+        if d[o] != 1 or d[o + 1] not in (0, 1):
+            return
+        if d[o + 1] == 1:
+            kind, p = d[o + 2], o + 3
+        else:
+            kind, p = None, o + 2
+        if p + 16 > len(d):
+            return
+        target, completes = struct.unpack_from("<II", d, p)
+        cost = struct.unpack_from("<q", d, p + 8)[0]
+        if not (today - 31 <= completes <= today + CONSTRUCTION_MAX_DAYS and cost >= 0):
+            return
+        if kind is None:
+            cur = struct.unpack_from("<I", d, self.cap_off)[0]
+            ok = cur < target <= 1_000_000
+        else:
+            lo, hi = FACILITY_LEVEL_RANGE
+            ok = kind < len(FACILITY_KEYS) and lo <= target <= hi
+        if ok:
+            self.cons_known = True
+            self.cons_off = p
+            self.cons_kind = kind
 
     def _scan_president(self, d: bytes):
         m = self.meta
@@ -495,8 +632,47 @@ class SaveFile:
     def xp(self) -> int | None:
         return None if self.xp_off is None else struct.unpack_from("<I", self.data, self.xp_off)[0]
 
-    def set_club(self, money=None, facilities=None, xp=None):
+    @property
+    def stadium_cap(self) -> int | None:
+        return None if self.cap_off is None else struct.unpack_from("<I", self.data, self.cap_off)[0]
+
+    @property
+    def construction(self) -> dict | None:
+        """当前施工项目：kind（设施序号或 None=球场）、target、completes（天）、cost（分）。"""
+        if self.cons_off is None:
+            return None
+        target, completes = struct.unpack_from("<II", self.data, self.cons_off)
+        cost = struct.unpack_from("<q", self.data, self.cons_off + 8)[0]
+        return {"kind": self.cons_kind, "target": target, "completes": completes, "cost": cost}
+
+    def set_club(self, money=None, facilities=None, xp=None, stadium_cap=None,
+                 cons_completes=None, cons_target=None):
         self._check_writable()
+        if stadium_cap is not None:
+            if self.cap_off is None:
+                raise SaveError("err.club_missing")
+            lo, hi = STADIUM_CAP_RANGE
+            if not lo <= int(stadium_cap) <= hi or int(stadium_cap) % STADIUM_CAP_STEP:
+                raise SaveError("err.cap_range", lo=lo, hi=hi, step=STADIUM_CAP_STEP)
+        if cons_completes is not None or cons_target is not None:
+            if self.cons_off is None:
+                raise SaveError("err.no_construction")
+        if cons_completes is not None:
+            today = self.game_day()
+            if not today + 1 <= int(cons_completes) <= today + CONSTRUCTION_MAX_DAYS:
+                raise SaveError("err.cons_days", lo=1, hi=CONSTRUCTION_MAX_DAYS)
+        if cons_target is not None:
+            if self.cons_kind is not None:
+                raise SaveError("err.field", field="cons_target")
+            lo, hi = STADIUM_CAP_RANGE
+            if not lo <= int(cons_target) <= hi or int(cons_target) % STADIUM_CAP_STEP:
+                raise SaveError("err.cap_range", lo=lo, hi=hi, step=STADIUM_CAP_STEP)
+        construction = self.construction
+        if construction is not None and construction["kind"] is None and (stadium_cap is not None or cons_target is not None):
+            capacity = self.stadium_cap if stadium_cap is None else int(stadium_cap)
+            target = construction["target"] if cons_target is None else int(cons_target)
+            if target <= capacity:
+                raise SaveError("err.cons_target_capacity")
         if money is not None:
             if self.money_off is None:
                 raise SaveError("err.club_missing")
@@ -522,6 +698,12 @@ class SaveFile:
                 self._put(self.fac_off + 4 * j, "<I", int(v))
         if xp is not None:
             self._put(self.xp_off, "<I", int(xp))
+        if stadium_cap is not None:
+            self._put(self.cap_off, "<I", int(stadium_cap))
+        if cons_target is not None:
+            self._put(self.cons_off, "<I", int(cons_target))
+        if cons_completes is not None:
+            self._put(self.cons_off + 4, "<I", int(cons_completes))
 
     # ---------------- 查询 ----------------
     def club_name(self, idx: int) -> str:
@@ -659,13 +841,18 @@ class SaveFile:
         self._check_disk()
         meta = None
         meta_raw = None
+        # 读档列表的资金和球场容量来自 .meta；容量也是下次打开时定位俱乐部的依据，必须同步
+        updates = {}
         if self.money_off is not None:
-            original_money = struct.unpack_from("<q", self._orig, self.money_off)[0]
-            money = self.money
-            if money != original_money:
-                self._check_meta(self.meta_path)
-                meta = dict(self.meta, moneyCents=money)
-                meta_raw = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if self.money != struct.unpack_from("<q", self._orig, self.money_off)[0]:
+                updates["moneyCents"] = self.money
+        if self.cap_off is not None:
+            if self.stadium_cap != struct.unpack_from("<I", self._orig, self.cap_off)[0]:
+                updates["stadiumCap"] = self.stadium_cap
+        if updates:
+            self._check_meta(self.meta_path)
+            meta = dict(self.meta, **updates)
+            meta_raw = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
         parts = []
         for idx, m in enumerate(self._members):

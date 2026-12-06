@@ -19,9 +19,10 @@ from i18n import GAME_LANG_FILE, LANGS, default_lang, get_lang, set_lang, t  # n
 from savefile import (CONTRACT_DATE_MAX, CONTRACT_DATE_MIN, KNOWN_SCHEMAS, POS_KEYS, POSITIONS,  # noqa: E402
                       YOUTH_HEIGHT_RANGE, ProPlayer, SaveError, SaveFile, YouthPlayer, date_to_day,
                       day_to_date, BIRTH_DAY_RANGE, FACILITY_KEYS, FACILITY_LEVEL_RANGE,
-                      MONEY_CENTS_RANGE, XP_RANGE)
+                      MONEY_CENTS_RANGE, XP_RANGE, STADIUM_CAP_RANGE, STADIUM_CAP_STEP,
+                      CONSTRUCTION_MAX_DAYS, MANAGER_TRAITS, MANAGER_ABI_RANGE)
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 APP_ID = "5129200"          # President FC 的 Steam appid
 
 # 打包成 exe 后，附带的数据文件在 sys._MEIPASS 里
@@ -164,6 +165,13 @@ class Texts:
 
     def trait_desc(self, tid: int) -> str:
         return self.s.get(f"trait.pd.{self.trait_ids.get(tid, '')}", "")
+
+    def mtrait(self, i: int) -> str:
+        en = MANAGER_TRAITS[i] if 0 <= i < len(MANAGER_TRAITS) else f"#{i}"
+        return self.s.get(f"trait.m.{en}", en)
+
+    def mtrait_desc(self, i: int) -> str:
+        return self.s.get(f"trait.md.{MANAGER_TRAITS[i]}", "") if 0 <= i < len(MANAGER_TRAITS) else ""
 
     def nation(self, code: str, fallback: str) -> str:
         return self.s.get(f"ui.natname.{code}", fallback)
@@ -408,6 +416,7 @@ class App(tk.Tk):
         ttk.Button(f, text=t("top.browse"), command=self._browse).pack(side="left", padx=(6, 0))
         ttk.Button(f, text=t("top.backups"), command=self._open_backups).pack(side="right")
         ttk.Button(f, text=t("top.game_dir"), command=self._pick_game_dir).pack(side="right", padx=(0, 6))
+        ttk.Button(f, text=t("top.guide"), command=self._trait_guide).pack(side="right", padx=(0, 6))
         self.info = ttk.Label(f, text="", style="Muted.Panel.TLabel")
         self.info.pack(side="left", padx=16)
 
@@ -750,12 +759,13 @@ class App(tk.Tk):
         card._row = 1
         return card
 
-    def _spin(self, card, label, key, value, lo, hi, hint=""):
+    def _spin(self, card, label, key, value, lo, hi, hint="", inc=1):
         r = card._row
         card._row += 1
         ttk.Label(card, text=label, style="Card.TLabel").grid(row=r, column=0, sticky="w", pady=3)
         v = tk.StringVar(value=str(value))
-        ttk.Spinbox(card, from_=lo, to=hi, textvariable=v, width=7).grid(row=r, column=1, sticky="w", padx=10)
+        ttk.Spinbox(card, from_=lo, to=hi, increment=inc, textvariable=v, width=7).grid(
+            row=r, column=1, sticky="w", padx=10)
         if hint:
             ttk.Label(card, text=hint, style="Muted.Card.TLabel").grid(row=r, column=2, sticky="w")
         self.vars[key] = v
@@ -865,6 +875,107 @@ class App(tk.Tk):
             self.trait_boxes.append(cb)
         self._actions()
 
+    # ================= 特质说明 =================
+    def _trait_guide(self):
+        """只展示游戏语言文件里的特质名称和说明原文，不做任何效果推测。"""
+        old = getattr(self, "_guide", None)
+        if old is not None and old.winfo_exists():
+            old.deiconify()
+            old.lift()
+            return
+        gd = self.tx.game_dir
+        if not gd:
+            messagebox.showinfo(t("guide.title"), t("guide.no_game"))
+            return
+        texts = self.tx.s              # 只用当前界面语言对应的游戏语言文件
+        if not texts:
+            messagebox.showinfo(t("guide.title"), t("guide.no_game"))
+            return
+
+        win = tk.Toplevel(self)
+        self._guide = win
+        win.title(t("guide.title"))
+        win.configure(bg=C["bg"])
+        win.geometry("1000x700")
+        win.minsize(760, 480)
+        outer = ttk.Frame(win, style="Panel.TFrame", padding=(14, 10))
+        outer.pack(fill="both", expand=True)
+        ttk.Label(outer, text=t("guide.note"), style="Muted.Panel.TLabel", wraplength=940).pack(anchor="w", pady=(0, 8))
+        nb = ttk.Notebook(outer)
+        nb.pack(fill="both", expand=True)
+        groups = [
+            (t("guide.tab_coach"), [(str(i), k) for i, k in enumerate(MANAGER_TRAITS)], "trait.m.", "trait.md."),
+            (t("guide.tab_player"), [(str(i), self.tx.trait_ids[i]) for i in sorted(self.tx.trait_ids)],
+             "trait.p.", "trait.pd."),
+        ]
+        for title, items, name_pre, desc_pre in groups:
+            self._guide_tab(nb, title, items, name_pre, desc_pre, texts)
+
+    def _guide_tab(self, nb, title, items, name_pre, desc_pre, texts):
+        rows = [dict(num=num, name=texts.get(name_pre + key, key), desc=texts.get(desc_pre + key, ""))
+                for num, key in items]
+        tab = ttk.Frame(nb, style="Panel.TFrame", padding=(10, 8))
+        nb.add(tab, text=f"{title} ({len(rows)})")
+        top = ttk.Frame(tab, style="Panel.TFrame")
+        top.pack(fill="x", pady=(0, 6))
+        ttk.Label(top, text=t("guide.search"), style="Muted.Panel.TLabel").pack(side="left")
+        q = tk.StringVar()
+        ttk.Entry(top, textvariable=q, width=30).pack(side="left", padx=6)
+        count = ttk.Label(top, text="", style="Muted.Panel.TLabel")
+        count.pack(side="left", padx=8)
+
+        body = ttk.Frame(tab, style="Panel.TFrame")
+        body.pack(fill="both", expand=True)
+        lf = ttk.Frame(body, style="Panel.TFrame")
+        lf.pack(side="left", fill="y")
+        tv = ttk.Treeview(lf, columns=("name",), show="headings", selectmode="browse")
+        tv.heading("name", text=t("guide.col_name"))
+        tv.column("name", width=260, anchor="w", stretch=False)
+        tv.tag_configure("odd", background=C["stripe"])
+        sb = ttk.Scrollbar(lf, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        tv.pack(side="left", fill="both", expand=True)
+
+        rf = ttk.Frame(body, style="Panel.TFrame")
+        rf.pack(side="left", fill="both", expand=True)
+        txt = tk.Text(rf, wrap="word", bg=C["card"], fg=C["text"], relief="flat", padx=14, pady=12,
+                      font=F(11), insertbackground=C["text"], highlightthickness=0)
+        txt.pack(fill="both", expand=True, padx=(8, 0))
+        txt.tag_configure("h", font=F(14, "bold"))
+        txt.tag_configure("sub", foreground=C["muted"], font=F(10))
+        txt.tag_configure("lbl", foreground=C["accent"], font=F(10, "bold"))
+
+        def show(r):
+            txt.config(state="normal")
+            txt.delete("1.0", "end")
+            txt.insert("end", r["name"] + "\n", "h")
+            txt.insert("end", "\n" + t("guide.desc") + "\n", "lbl")
+            txt.insert("end", (r["desc"] or t("guide.no_desc")) + "\n\n")
+            txt.insert("end", t("guide.num", num=r["num"]), "sub")
+            txt.config(state="disabled")
+
+        def fill(*_a):
+            needle = q.get().strip().lower()
+            tv.delete(*tv.get_children())
+            n = 0
+            for i, r in enumerate(rows):
+                if needle and needle not in r["name"].lower() and needle not in r["desc"].lower():
+                    continue
+                tv.insert("", "end", iid=str(i), values=(r["name"],), tags=("odd",) if n % 2 else ())
+                n += 1
+            count.config(text=t("guide.count", n=n))
+            kids = tv.get_children()
+            if kids:
+                tv.selection_set(kids[0])
+                tv.see(kids[0])
+            else:
+                txt.config(state="normal"); txt.delete("1.0", "end"); txt.config(state="disabled")
+
+        tv.bind("<<TreeviewSelect>>", lambda _e: tv.selection() and show(rows[int(tv.selection()[0])]))
+        q.trace_add("write", fill)
+        fill()
+
     def _club_panel(self):
         if not self.save:
             messagebox.showinfo(t("btn.club"), t("panel.empty_hint"))
@@ -897,6 +1008,58 @@ class App(tk.Tk):
                 self._spin(c, t("fac." + k), "fac_" + k, v, *FACILITY_LEVEL_RANGE)
             self._note(c, t("n.facilities", lo=FACILITY_LEVEL_RANGE[0], hi=FACILITY_LEVEL_RANGE[1]))
 
+        c = self._section(t("sec.stadium"))
+        if s.stadium_cap is None:
+            self._note(c, t("club.missing"))
+        else:
+            lo, hi = STADIUM_CAP_RANGE
+            self._spin(c, t("f.stadium_cap"), "stadium_cap", s.stadium_cap, lo, hi,
+                       t("h.cap", lo=f"{lo:,}", hi=f"{hi:,}", step=STADIUM_CAP_STEP), inc=STADIUM_CAP_STEP)
+            self._note(c, t("n.stadium_cap"))
+        con = s.construction
+        today = s.game_day()
+        if not s.cons_known:
+            self._note(c, t("cons.unknown"))
+        elif con is None:
+            self._note(c, t("cons.none"))
+        else:
+            what = (t("cons.stadium", target=f"{con['target']:,}") if con["kind"] is None
+                    else t("cons.facility", name=t("fac." + FACILITY_KEYS[con["kind"]]), target=con["target"]))
+            self._note(c, t("cons.current", what=what, date=day_to_date(con["completes"]).isoformat(),
+                            cost=f"{con['cost'] / 100:,.0f}"))
+            self._spin(c, t("f.cons_days"), "cons_days", max(1, con["completes"] - today), 1,
+                       CONSTRUCTION_MAX_DAYS, t("h.cons_days"))
+            if con["kind"] is None:
+                lo, hi = STADIUM_CAP_RANGE
+                self._spin(c, t("f.cons_target"), "cons_target", con["target"], lo, hi,
+                           t("h.cap", lo=f"{lo:,}", hi=f"{hi:,}", step=STADIUM_CAP_STEP), inc=STADIUM_CAP_STEP)
+                self._note(c, t("n.cons_stadium"))
+            else:
+                self._note(c, t("n.cons_facility"))
+
+        c = self._section(t("sec.manager"))
+        mg = s.manager
+        self.mgr_boxes = []
+        if mg is None:
+            self._note(c, t("manager.missing"))
+        else:
+            self._note(c, t("manager.name", name=mg["name"]))
+            self._spin(c, t("f.mgr_abi"), "mgr_abi", mg["abi"], *MANAGER_ABI_RANGE)
+            self._spin(c, t("f.mgr_pot"), "mgr_pot", mg["pot"], *MANAGER_ABI_RANGE)
+            choices = [self.tx.mtrait(i) for i in range(len(MANAGER_TRAITS))]
+            for tid in mg["traits"]:
+                cb = ttk.Combobox(c, state="readonly", width=34, values=choices)
+                cb.current(tid if 0 <= tid < len(MANAGER_TRAITS) else 0)
+                cb.grid(row=c._row, column=0, columnspan=3, sticky="w", pady=(4, 0))
+                c._row += 1
+                desc = ttk.Label(c, text=self.tx.mtrait_desc(tid), style="Muted.Card.TLabel", wraplength=400)
+                desc.grid(row=c._row, column=0, columnspan=3, sticky="w", pady=(0, 4))
+                c._row += 1
+                cb.bind("<<ComboboxSelected>>",
+                        lambda _e, cc=cb, dd=desc: dd.config(text=self.tx.mtrait_desc(cc.current())))
+                self.mgr_boxes.append(cb)
+            self._note(c, t("n.manager"))
+
         c = self._section(t("sec.president"))
         if s.xp is None:
             self._note(c, t("president.missing"))
@@ -906,7 +1069,8 @@ class App(tk.Tk):
 
         f = ttk.Frame(self.right, style="Panel.TFrame")
         f.pack(fill="x", pady=(4, 6))
-        ok = s.writable and not (s.money is None and s.facilities is None and s.xp is None)
+        ok = s.writable and not (s.money is None and s.facilities is None and s.xp is None
+                                 and s.stadium_cap is None and s.manager is None)
         ttk.Button(f, text=t("btn.apply"), style="Accent.TButton", command=self._apply_club,
                    state="normal" if ok else "disabled").pack(side="left")
         ttk.Button(f, text=t("btn.revert"), command=self._club_panel).pack(side="left", padx=8)
@@ -935,20 +1099,60 @@ class App(tk.Tk):
                 xp = self._int("xp", *XP_RANGE, t("f.xp"))
                 if xp != s.xp:
                     ch["xp"] = xp
+            if s.stadium_cap is not None:
+                cap = self._int("stadium_cap", *STADIUM_CAP_RANGE, t("f.stadium_cap"))
+                if cap % STADIUM_CAP_STEP:
+                    raise ValueError(t("v.cap_step", label=t("f.stadium_cap"), step=STADIUM_CAP_STEP))
+                if cap != s.stadium_cap:
+                    ch["stadium_cap"] = cap
+            con = s.construction
+            if con is not None:
+                today = s.game_day()
+                days = self._int("cons_days", 1, CONSTRUCTION_MAX_DAYS, t("f.cons_days"))
+                if days != max(1, con["completes"] - today):
+                    ch["cons_completes"] = today + days
+                if con["kind"] is None:
+                    target = self._int("cons_target", *STADIUM_CAP_RANGE, t("f.cons_target"))
+                    if target % STADIUM_CAP_STEP:
+                        raise ValueError(t("v.cap_step", label=t("f.cons_target"), step=STADIUM_CAP_STEP))
+                    if target != con["target"]:
+                        ch["cons_target"] = target
+            mg = s.manager
+            mch = {}
+            if mg is not None:
+                a = self._int("mgr_abi", *MANAGER_ABI_RANGE, t("f.mgr_abi"))
+                p = self._int("mgr_pot", *MANAGER_ABI_RANGE, t("f.mgr_pot"))
+                if a > p:
+                    raise ValueError(t("v.mgr_abi_gt_pot"))
+                if a != mg["abi"]:
+                    mch["abi"] = a
+                if p != mg["pot"]:
+                    mch["pot"] = p
+                tr = [cb.current() for cb in self.mgr_boxes]
+                if any(x < 0 for x in tr):
+                    raise ValueError(t("v.pick_trait"))
+                if tr != mg["traits"]:
+                    mch["traits"] = tr
         except ValueError as e:
             messagebox.showerror(t("dlg.bad_input"), str(e))
             return
+        if "traits" in mch and len(set(mch["traits"])) != len(mch["traits"]):
+            if not messagebox.askyesno(t("dlg.confirm"), t("dlg.confirm_body", list=t("w.trait_dup"))):
+                return
         if "xp" in ch and ch["xp"] < s.xp and not messagebox.askyesno(t("dlg.confirm"), t("w.xp_lower")):
             return
-        if not ch:
+        if not ch and not mch:
             self.status.config(text=t("status.no_change"))
             return
         try:
-            s.set_club(**ch)
+            if ch:
+                s.set_club(**ch)
+            if mch:
+                s.set_manager(**mch)
         except SaveError as e:
             self._err("dlg.edit_failed", e)
             return
-        self.status.config(text=t("status.edited", name=s.meta.get("team", "?"), n=len(ch)))
+        self.status.config(text=t("status.edited", name=s.meta.get("team", "?"), n=len(ch) + len(mch)))
         self._update_save_btn()
         self._club_panel()
 

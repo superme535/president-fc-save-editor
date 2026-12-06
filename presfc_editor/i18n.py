@@ -13,8 +13,8 @@ GAME_LANG_FILE = {"zh": "zh-Hans.json", "en": "en.json"}
 STRINGS: dict[str, dict[str, str]] = {
     # ---- 窗口 / 顶部 ----
     "app.title": {"zh": "President FC 存档修改器", "en": "President FC Save Editor"},
-    "app.subtitle": {"zh": "修改球员、俱乐部资金、设施与主席经验 · 写入前自动备份",
-                     "en": "Edit players, club money, facilities and president XP · automatic backup before every write"},
+    "app.subtitle": {"zh": "修改球员、主教练、资金、设施、球场与主席经验 · 写入前自动备份",
+                     "en": "Edit players, head coach, money, facilities, stadium and president XP · automatic backup before every write"},
     "app.unsaved_suffix": {"zh": "  · 未保存", "en": "  · unsaved"},
     "top.language": {"zh": "语言", "en": "Language"},
     "top.save": {"zh": "存档", "en": "Save"},
@@ -246,11 +246,10 @@ STRINGS: dict[str, dict[str, str]] = {
     "fac.medical": {"zh": "医疗", "en": "Medical"},
     "fac.scouting": {"zh": "球探", "en": "Scouting"},
     "fac.commercial": {"zh": "商务", "en": "Commercial"},
-    "n.facilities": {"zh": "等级 {lo}–{hi}。正在施工的设施请等施工完成后再改，否则完工时游戏可能再升一级。"
+    "n.facilities": {"zh": "等级 {lo}–{hi}。正在施工的设施完工时，游戏会把等级设为施工目标，覆盖这里的修改。"
                            "设施等级越高，每周维护费越高。",
-                     "en": "Levels {lo}–{hi}. If a facility is being upgraded, wait until it finishes, "
-                           "or the game may add another level when it completes. Higher levels cost more "
-                           "weekly upkeep."},
+                     "en": "Levels {lo}–{hi}. When a facility's upgrade completes, the game sets it to the "
+                           "upgrade's target level, replacing your edit. Higher levels cost more weekly upkeep."},
     "sec.president": {"zh": "主席经验与技能点", "en": "President XP & skill points"},
     "f.xp": {"zh": "主席经验", "en": "President XP"},
     "n.xp": {"zh": "游戏按经验计算主席等级，技能点 = 等级 − 1。加经验后进游戏升级，"
@@ -268,6 +267,67 @@ STRINGS: dict[str, dict[str, str]] = {
     "err.facility_range": {"zh": "设施等级必须在 {lo} 到 {hi} 之间",
                            "en": "Facility levels must be between {lo} and {hi}"},
     "err.xp_range": {"zh": "经验必须在 {lo} 到 {hi} 之间", "en": "XP must be between {lo} and {hi}"},
+
+    # ---- 球场与施工 ----
+    "sec.stadium": {"zh": "球场与施工", "en": "Stadium & construction"},
+    "f.stadium_cap": {"zh": "球场容量", "en": "Stadium capacity"},
+    "h.cap": {"zh": "{lo}–{hi}（×{step}）", "en": "{lo}–{hi} (×{step})"},
+    "n.stadium_cap": {"zh": "读档列表里显示的容量也会一起更新。",
+                      "en": "The capacity shown in the game's load list is updated too."},
+    "cons.unknown": {"zh": "没能识别施工记录，施工时间不能修改。",
+                     "en": "The construction record could not be read, so it cannot be edited."},
+    "cons.none": {"zh": "当前没有正在进行的施工。", "en": "No construction is in progress."},
+    "cons.stadium": {"zh": "球场扩建到 {target} 座", "en": "stadium expansion to {target} seats"},
+    "cons.facility": {"zh": "{name}升到 Lv{target}", "en": "{name} to Lv{target}"},
+    "cons.current": {"zh": "正在施工：{what}，{date} 完工（花费 €{cost}）。",
+                     "en": "In progress: {what}, completes {date} (cost €{cost})."},
+    "f.cons_days": {"zh": "剩余天数", "en": "Days remaining"},
+    "h.cons_days": {"zh": "1 = 明天完工", "en": "1 = tomorrow"},
+    "f.cons_target": {"zh": "扩建目标容量", "en": "Expansion target capacity"},
+    "n.cons_stadium": {"zh": "完工时游戏会把球场容量设为扩建目标，覆盖上面的“球场容量”。",
+                       "en": "When the expansion completes, the game sets the stadium capacity to the target, "
+                             "replacing the capacity above."},
+    "n.cons_facility": {"zh": "完工时游戏会把该设施设为施工目标等级。",
+                        "en": "When the upgrade completes, the game sets the facility to the target level."},
+    "v.cap_step": {"zh": "{label}必须是 {step} 的倍数", "en": "{label} must be a multiple of {step}"},
+    "err.cap_range": {"zh": "球场容量必须在 {lo} 到 {hi} 之间，且是 {step} 的倍数",
+                      "en": "Stadium capacity must be between {lo} and {hi} and a multiple of {step}"},
+    "err.no_construction": {"zh": "没有可修改的施工项目", "en": "There is no construction to edit"},
+    "err.cons_days": {"zh": "剩余天数必须在 {lo} 到 {hi} 之间", "en": "Days remaining must be between {lo} and {hi}"},
+    "err.cons_target_capacity": {"zh": "扩建目标容量必须大于当前球场容量", "en": "The expansion target must exceed the current stadium capacity"},
+
+    # ---- 主教练 ----
+    "sec.manager": {"zh": "主教练", "en": "Head coach"},
+    "manager.name": {"zh": "{name}", "en": "{name}"},
+    "manager.missing": {"zh": "没能在存档里唯一定位到你的主教练（可能暂时没有主教练），这部分不能修改。",
+                        "en": "Your head coach could not be located reliably (you may have none right now), "
+                              "so this part cannot be edited."},
+    "f.mgr_abi": {"zh": "能力", "en": "Ability"},
+    "f.mgr_pot": {"zh": "潜力", "en": "Potential"},
+    "n.manager": {"zh": "特质只能替换，不能增减。能力不能高于潜力。",
+                  "en": "Traits can be replaced but not added or removed. Ability cannot exceed potential."},
+    "v.mgr_abi_gt_pot": {"zh": "主教练的能力不能高于潜力", "en": "The head coach's ability cannot exceed potential"},
+    "err.manager_missing": {"zh": "没有找到主教练记录", "en": "Head coach record not found"},
+    "err.mgr_range": {"zh": "主教练能力和潜力必须在 {lo} 到 {hi} 之间",
+                      "en": "Head coach ability and potential must be between {lo} and {hi}"},
+
+    # ---- 特质说明 ----
+    "top.guide": {"zh": "特质说明", "en": "Trait guide"},
+    "guide.title": {"zh": "特质说明（游戏原文）", "en": "Trait guide (game text)"},
+    "guide.note": {"zh": "名称和说明直接取自本机游戏的中文语言文件，原样显示，修改器不对效果做任何推测或补充。",
+                   "en": "Names and descriptions are read from the game's own English language file on this PC and "
+                         "shown as written. The editor does not guess at or add to their effects."},
+    "guide.no_game": {"zh": "没有找到游戏目录，无法读取特质说明。请先用“游戏目录…”指定 President FC 的安装位置。",
+                      "en": "The game folder was not found, so the trait texts cannot be read. "
+                            "Set it with “Game folder…” first."},
+    "guide.tab_coach": {"zh": "教练特质", "en": "Coach traits"},
+    "guide.tab_player": {"zh": "球员特点", "en": "Player traits"},
+    "guide.search": {"zh": "搜索", "en": "Search"},
+    "guide.count": {"zh": "{n} 项", "en": "{n} shown"},
+    "guide.col_name": {"zh": "名称", "en": "Name"},
+    "guide.desc": {"zh": "游戏内说明", "en": "In-game description"},
+    "guide.num": {"zh": "编号 {num}", "en": "Number {num}"},
+    "guide.no_desc": {"zh": "（游戏文件中没有说明）", "en": "(no description in the game files)"},
 }
 
 _lang = "zh"

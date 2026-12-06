@@ -1,8 +1,8 @@
 # PyInstaller 版本信息资源（Windows 文件属性 → 详细信息）
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 3, 0),
-    prodvers=(1, 0, 3, 0),
+    filevers=(1, 0, 4, 0),
+    prodvers=(1, 0, 4, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -15,12 +15,12 @@ VSVersionInfo(
       StringTable('040904B0', [
         StringStruct('CompanyName', 'Community tool (unofficial)'),
         StringStruct('FileDescription', 'Unofficial save editor for President FC'),
-        StringStruct('FileVersion', '1.0.3.0'),
+        StringStruct('FileVersion', '1.0.4.0'),
         StringStruct('InternalName', 'PresidentFC-SaveEditor'),
         StringStruct('LegalCopyright', 'MIT License. Not affiliated with Komochigame.'),
         StringStruct('OriginalFilename', 'PresidentFC-SaveEditor.exe'),
         StringStruct('ProductName', 'PresidentFC Save Editor (unofficial)'),
-        StringStruct('ProductVersion', '1.0.3.0')
+        StringStruct('ProductVersion', '1.0.4.0')
       ])
     ]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
